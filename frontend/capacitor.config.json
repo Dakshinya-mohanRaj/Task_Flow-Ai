@@ -1,0 +1,9 @@
+{
+  "appId": "com.taskflowai.app",
+  "appName": "TaskFlow AI",
+  "webDir": "dist",
+  "bundledWebRuntime": false,
+  "server": {
+    "androidScheme": "https"
+  }
+}
