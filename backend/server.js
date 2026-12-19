@@ -34,19 +34,26 @@ const VITE_DEV_ORIGINS = [
   'http://127.0.0.1:5177',
 ];
 
+function normalizeOrigin(value) {
+  const trimmed = String(value || '').trim();
+  if (!trimmed || trimmed === '*') return '';
+  // Origins must not include a trailing slash or path; normalize defensively.
+  return trimmed.replace(/\/+$/, '');
+}
+
 export function getAllowedOrigins(nodeEnv = env.nodeEnv) {
   const configuredOrigins = env.frontendOrigin
     .split(',')
-    .map((o) => o.trim())
-    .filter((o) => Boolean(o) && o !== '*');
+    .map((o) => normalizeOrigin(o))
+    .filter(Boolean);
 
   const isProduction = nodeEnv === 'production';
 
   return Array.from(
     new Set([
       ...configuredOrigins,
-      ...CAPACITOR_ORIGINS,
-      ...(isProduction ? [] : VITE_DEV_ORIGINS),
+      ...CAPACITOR_ORIGINS.map(normalizeOrigin),
+      ...(isProduction ? [] : VITE_DEV_ORIGINS.map(normalizeOrigin)),
     ])
   );
 }

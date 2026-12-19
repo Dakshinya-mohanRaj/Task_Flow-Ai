@@ -14,16 +14,22 @@ async function request(path, options = {}) {
       },
       ...options,
     });
-  } catch {
+  } catch (err) {
+    // Browser throws TypeError on network failures and CORS blocks; preserve context.
+    const detail = err instanceof Error && err.message ? ` (${err.message})` : '';
     throw new Error(
-      'Unable to connect to the TaskFlow AI backend server. Make sure the backend is running.'
+      `Unable to reach the TaskFlow AI backend at ${API_BASE}. Check that the backend is running and that CORS allows this site origin.${detail}`
     );
   }
 
   let data = null;
   const contentType = response.headers.get('content-type') || '';
   if (contentType.includes('application/json')) {
-    data = await response.json();
+    try {
+      data = await response.json();
+    } catch {
+      data = null;
+    }
   }
 
   if (!response.ok) {
