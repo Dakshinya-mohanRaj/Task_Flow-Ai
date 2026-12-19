@@ -11,7 +11,11 @@ export function isNativeCapacitor() {
 export function getApiBaseUrl() {
   const configured = import.meta.env.VITE_API_URL;
   if (configured) {
-    return configured.replace(/\/$/, '');
+    const trimmed = configured.trim().replace(/\/+$/, '');
+    if (/^https?:\/\//i.test(trimmed) && !/\/api$/i.test(trimmed)) {
+      return `${trimmed}/api`;
+    }
+    return trimmed;
   }
   return '/api';
 }
