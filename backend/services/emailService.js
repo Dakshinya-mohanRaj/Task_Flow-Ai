@@ -1,5 +1,25 @@
 import nodemailer from 'nodemailer';
-import { env, isSmtpConfigured } from '../config/env.js';
+import { Resend } from 'resend';
+import { env, getEmailProvider, isEmailConfigured, isResendConfigured, isSmtpConfigured } from '../config/env.js';
+
+const RESEND_TEST_FROM = 'TaskFlow AI <onboarding@resend.dev>';
+
+let resendClient = null;
+
+function getResendClient() {
+  if (!resendClient) {
+    resendClient = new Resend(env.resendApiKey);
+  }
+  return resendClient;
+}
+
+export function _setResendClientForTests(client) {
+  resendClient = client;
+}
+
+export function _resetResendClientForTests() {
+  resendClient = null;
+}
 
 function escapeHtml(str = '') {
   return String(str)
@@ -10,10 +30,20 @@ function escapeHtml(str = '') {
     .replace(/'/g, '&#39;');
 }
 
+function getFromAddress() {
+  if (env.emailFrom) return env.emailFrom;
+  if (isResendConfigured()) return RESEND_TEST_FROM;
+  return env.smtpFrom || env.smtpUser;
+}
+
+function getConfiguredRecipient() {
+  return (env.defaultRecipientEmail || '').trim();
+}
+
 function createTransporter() {
   if (!isSmtpConfigured()) {
     const err = new Error(
-      'SMTP credentials are not configured. Set SMTP_HOST, SMTP_PORT, SMTP_USER, and SMTP_PASS in backend/.env.'
+      'Email is not configured. Set RESEND_API_KEY and EMAIL_FROM (recommended) or SMTP credentials in backend/.env.'
     );
     err.statusCode = 503;
     throw err;
@@ -31,6 +61,54 @@ function createTransporter() {
     greetingTimeout: 10000,
     socketTimeout: 15000,
   });
+}
+
+export function mapEmailError(err, provider = getEmailProvider()) {
+  if (provider === 'resend') return mapResendError(err);
+  return mapSmtpError(err);
+}
+
+export function mapResendError(err) {
+  const statusCode = err?.statusCode || err?.status || err?.response?.status;
+  const name = err?.name || '';
+  const msg = err?.message || 'Resend email delivery failed.';
+
+  // Never leak secrets; Resend SDK errors do not include the API key.
+  const authLike = statusCode === 401 || /unauthorized|invalid api key|api key/i.test(msg);
+  if (authLike) {
+    const mapped = new Error('Resend authentication failed. Verify RESEND_API_KEY on the server.');
+    mapped.statusCode = 502;
+    return mapped;
+  }
+
+  if (statusCode === 429 || /rate limit/i.test(msg)) {
+    const mapped = new Error('Resend rate limit reached. Please try again shortly.');
+    mapped.statusCode = 429;
+    return mapped;
+  }
+
+  // Domain/sender not verified or invalid from/to (common in Resend test mode)
+  const restrictionLike =
+    statusCode === 400 ||
+    statusCode === 403 ||
+    statusCode === 422 ||
+    /domain|verify|from|recipient|to.*not.*allowed|testing|only send/i.test(msg);
+  if (restrictionLike) {
+    const mapped = new Error(`Resend rejected the email request: ${msg}`);
+    mapped.statusCode = 400;
+    return mapped;
+  }
+
+  if (statusCode >= 500 || /timeout|network|fetch failed|ECONN|ENOTFOUND/i.test(msg)) {
+    const mapped = new Error('Unable to reach Resend email service. Please try again.');
+    mapped.statusCode = 503;
+    return mapped;
+  }
+
+  const mapped = new Error(msg || 'Email delivery failed.');
+  mapped.statusCode = Number.isInteger(statusCode) && statusCode >= 400 ? statusCode : 502;
+  if (name) mapped.name = name;
+  return mapped;
 }
 
 export function mapSmtpError(err) {
@@ -67,18 +145,74 @@ export function mapSmtpError(err) {
   return err;
 }
 
-export async function verifySmtpConnection() {
+async function sendWithResend({ from, to, subject, text, html }) {
+  if (!isResendConfigured()) {
+    const err = new Error('RESEND_API_KEY is not configured.');
+    err.statusCode = 503;
+    throw err;
+  }
+
+  try {
+    const client = getResendClient();
+    const { data, error } = await client.emails.send({ from, to, subject, text, html });
+    if (error) {
+      throw mapResendError(error);
+    }
+    return { subject, messageId: data?.id || null, provider: 'resend' };
+  } catch (err) {
+    // Re-map only raw SDK/network errors; preserve already-mapped errors.
+    if (err?.statusCode && /Resend/i.test(err?.message || '')) throw err;
+    if (err?.statusCode && err.message) throw err;
+    throw mapResendError(err);
+  }
+}
+
+async function sendWithSmtp({ from, to, subject, text, html }) {
   const transporter = createTransporter();
   try {
-    await transporter.verify();
-    return { ok: true };
+    const info = await transporter.sendMail({ from, to, subject, text, html });
+    return { subject, messageId: info?.messageId || null, provider: 'smtp' };
   } catch (err) {
     throw mapSmtpError(err);
   }
 }
 
+async function deliverEmail(payload) {
+  if (isResendConfigured()) return sendWithResend(payload);
+  if (isSmtpConfigured()) return sendWithSmtp(payload);
+  const err = new Error(
+    'Email is not configured. Set RESEND_API_KEY and EMAIL_FROM (recommended) or SMTP credentials in backend/.env.'
+  );
+  err.statusCode = 503;
+  throw err;
+}
+
+export async function verifyEmailConnection() {
+  const provider = getEmailProvider();
+  if (provider === 'resend') {
+    // Resend has no SMTP-verify handshake; configuration presence is the safe check.
+    if (!isResendConfigured()) {
+      const err = new Error('RESEND_API_KEY is not configured.');
+      err.statusCode = 503;
+      throw err;
+    }
+    return { ok: true, provider: 'resend' };
+  }
+  if (provider === 'smtp') {
+    const transporter = createTransporter();
+    try {
+      await transporter.verify();
+      return { ok: true, provider: 'smtp' };
+    } catch (err) {
+      throw mapSmtpError(err);
+    }
+  }
+  const err = new Error('Email is not configured.');
+  err.statusCode = 503;
+  throw err;
+}
+
 export async function sendTaskReminderEmail({ recipient, task, type }) {
-  const transporter = createTransporter();
   const isOverdue = type === 'overdue';
   const subject = isOverdue
     ? `[TaskFlow AI] Overdue Task: "${task.title}"`
@@ -126,50 +260,41 @@ export async function sendTaskReminderEmail({ recipient, task, type }) {
     </div>
   `;
 
-  try {
-    const info = await transporter.sendMail({
-      from: env.smtpFrom || env.smtpUser,
-      to: recipient,
-      subject,
-      text,
-      html,
-    });
-    return { subject, messageId: info?.messageId || null };
-  } catch (err) {
-    throw mapSmtpError(err);
-  }
+  return deliverEmail({
+    from: getFromAddress(),
+    to: recipient,
+    subject,
+    text,
+    html,
+  });
 }
 
 export async function sendTestEmail(recipient) {
-  const transporter = createTransporter();
   const subject = '[TaskFlow AI] Email Reminder Configuration Test';
 
   const text =
-    'Success! Your TaskFlow AI SMTP email reminder settings are configured and accepted by the SMTP server.';
+    'Success! Your TaskFlow AI email reminder settings are configured and accepted by the email service.';
   const html = `
     <div style="font-family: Inter, system-ui, sans-serif; background:#FFFAF5; padding:24px; color:#493B35;">
       <div style="max-width:540px; margin:0 auto; background:#FFFFFF; border:1px solid #F0E5DC; border-radius:16px; padding:24px;">
         <p style="margin:0 0 8px; font-size:12px; font-weight:700; text-transform:uppercase; color:#B55C43;">
           TaskFlow AI Automation
         </p>
-        <h1 style="margin:0 0 10px; font-size:20px; color:#493B35;">SMTP Test Accepted</h1>
+        <h1 style="margin:0 0 10px; font-size:20px; color:#493B35;">Email Test Delivered</h1>
         <p style="margin:0; font-size:14px; color:#78665E;">
-          Your TaskFlow AI automated task deadline reminder pipeline successfully authenticated and submitted this test message.
+          Your TaskFlow AI automated task deadline reminder pipeline successfully submitted this test message.
         </p>
       </div>
     </div>
   `;
 
-  try {
-    const info = await transporter.sendMail({
-      from: env.smtpFrom || env.smtpUser,
-      to: recipient,
-      subject,
-      text,
-      html,
-    });
-    return { subject, messageId: info?.messageId || null };
-  } catch (err) {
-    throw mapSmtpError(err);
-  }
+  return deliverEmail({
+    from: getFromAddress(),
+    to: recipient,
+    subject,
+    text,
+    html,
+  });
 }
+
+export { isEmailConfigured, getEmailProvider };

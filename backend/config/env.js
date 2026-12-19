@@ -26,6 +26,10 @@ export const env = {
   firebasePrivateKey: (process.env.FIREBASE_PRIVATE_KEY || '').replace(/\\n/g, '\n'),
   googleApplicationCredentials: (process.env.GOOGLE_APPLICATION_CREDENTIALS || '').trim(),
   firestoreEmulatorHost: (process.env.FIRESTORE_EMULATOR_HOST || '').trim(),
+  // Resend (preferred for production - HTTPS API, no SMTP ports)
+  resendApiKey: (process.env.RESEND_API_KEY || '').trim(),
+  emailFrom: (process.env.EMAIL_FROM || '').trim(),
+  // SMTP (optional fallback for local/dev or legacy setups)
   smtpHost: rawSmtpHost,
   smtpPort: Number(process.env.SMTP_PORT) || 587,
   smtpSecure: process.env.SMTP_SECURE === 'true',
@@ -41,6 +45,10 @@ export function isGroqConfigured() {
   return Boolean(env.groqApiKey && !env.groqApiKey.startsWith('your_'));
 }
 
+export function isResendConfigured() {
+  return Boolean(env.resendApiKey && !env.resendApiKey.startsWith('your_'));
+}
+
 export function isSmtpConfigured() {
   return Boolean(
     env.smtpHost &&
@@ -49,4 +57,14 @@ export function isSmtpConfigured() {
       !env.smtpUser.startsWith('your_') &&
       !env.smtpPass.startsWith('your_')
   );
+}
+
+export function isEmailConfigured() {
+  return isResendConfigured() || isSmtpConfigured();
+}
+
+export function getEmailProvider() {
+  if (isResendConfigured()) return 'resend';
+  if (isSmtpConfigured()) return 'smtp';
+  return 'none';
 }

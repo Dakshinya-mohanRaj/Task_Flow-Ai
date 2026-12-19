@@ -87,7 +87,7 @@ export default function SettingsPage({
           type: 'success',
           message:
             res?.message ||
-            'Test email accepted by SMTP server. Check Reminder History and your inbox.',
+            'Test email accepted for delivery. Check Reminder History and your inbox.',
         });
       }
     } catch (err) {
@@ -358,7 +358,7 @@ export default function SettingsPage({
             {[
               { key: 'firestore', label: 'Firebase Firestore' },
               { key: 'groq', label: 'Groq AI API' },
-              { key: 'smtp', label: 'SMTP Email (Nodemailer)' },
+              { key: 'email', label: 'Email (Resend / SMTP)' },
             ].map((item) => {
               const ok = Boolean(serviceStatus[item.key]?.configured);
               return (

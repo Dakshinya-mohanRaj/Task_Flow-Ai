@@ -6,7 +6,7 @@ import {
   getReminderCronStatus,
   startReminderCron,
 } from './automation/reminderCron.js';
-import { env, isGroqConfigured, isSmtpConfigured } from './config/env.js';
+import { env, getEmailProvider, isEmailConfigured, isGroqConfigured } from './config/env.js';
 import { getFirestoreStatusMessage, isFirestoreConfigured } from './config/firebase.js';
 import { errorHandler, notFoundHandler } from './middleware/errorHandler.js';
 import aiRoutes from './routes/aiRoutes.js';
@@ -91,8 +91,13 @@ export function createApp() {
           configured: isGroqConfigured(),
           model: env.groqModel,
         },
+        email: {
+          configured: isEmailConfigured(),
+          provider: getEmailProvider(),
+        },
         smtp: {
-          configured: isSmtpConfigured(),
+          configured: isEmailConfigured(),
+          provider: getEmailProvider(),
         },
         scheduler: getReminderCronStatus(),
       },
@@ -121,8 +126,8 @@ if (process.argv[1] && path.resolve(process.argv[1]) === currentFile) {
     if (!isGroqConfigured()) {
       console.warn('[TaskFlow AI] Warning: GROQ_API_KEY is not configured.');
     }
-    if (!isSmtpConfigured()) {
-      console.warn('[TaskFlow AI] Warning: SMTP credentials are not configured.');
+    if (!isEmailConfigured()) {
+      console.warn('[TaskFlow AI] Warning: Email is not configured (set RESEND_API_KEY + EMAIL_FROM, or SMTP vars).');
     }
     try {
       const settings = await getSettings();

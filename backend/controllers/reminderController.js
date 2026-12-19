@@ -18,7 +18,7 @@ export async function sendTestReminder(req, res, next) {
   try {
     const record = await reminderService.triggerTestReminder(req.body?.recipientEmail);
     res.json({
-      message: `Test email accepted by SMTP server for ${record.recipient}.`,
+      message: `Test email accepted for delivery to ${record.recipient}.`,
       record,
     });
   } catch (err) {

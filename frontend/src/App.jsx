@@ -134,7 +134,7 @@ export default function App() {
   const handleSendTestReminder = async (emailOverride) => {
     try {
       const res = await sendTestReminder(emailOverride);
-      showToast(res?.message || 'Test reminder email accepted by SMTP server.');
+      showToast(res?.message || 'Test email accepted for delivery.');
       return res;
     } catch (err) {
       showToast(err?.message || 'Failed to send test email.', 'error');

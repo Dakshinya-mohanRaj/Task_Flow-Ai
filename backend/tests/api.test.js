@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import {
   getReminderCronStatus,
@@ -6,8 +9,13 @@ import {
   rescheduleReminderCron,
   stopReminderCron,
 } from '../automation/reminderCron.js';
-import { normalizeSmtpPass } from '../config/env.js';
-import { getFirestoreStatusMessage, isFirestoreConfigured } from '../config/firebase.js';
+import { env, normalizeSmtpPass } from '../config/env.js';
+import {
+  getFirestoreStatusMessage,
+  isFirestoreConfigured,
+  loadServiceAccountFromFile,
+  RENDER_SECRET_PATH,
+} from '../config/firebase.js';
 import {
   isValidISODate,
   validateAiTextBody,
@@ -15,7 +23,14 @@ import {
   validateTaskPayload,
 } from '../middleware/validate.js';
 import { createApp, getAllowedOrigins } from '../server.js';
-import { mapSmtpError } from '../services/emailService.js';
+import {
+  _resetResendClientForTests,
+  _setResendClientForTests,
+  mapResendError,
+  mapSmtpError,
+  sendTaskReminderEmail,
+  sendTestEmail,
+} from '../services/emailService.js';
 import {
   validateExtractedTasksJson,
   validateScheduleSuggestionsJson,
@@ -84,6 +99,39 @@ describe('Firebase configuration safety', () => {
     const status = getFirestoreStatusMessage();
     assert.equal(typeof configured, 'boolean');
     assert.equal(typeof status, 'string');
+    assert.equal(RENDER_SECRET_PATH, '/etc/secrets/service-account.json');
+  });
+
+  it('validates malformed and incomplete service account JSON files safely', () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tf-sa-test-'));
+    try {
+      const badJsonPath = path.join(tmpDir, 'bad.json');
+      fs.writeFileSync(badJsonPath, '{not-valid-json');
+      const badRes = loadServiceAccountFromFile(badJsonPath);
+      assert.equal(badRes.ok, false);
+      assert.match(badRes.error, /not valid JSON/i);
+
+      const incompletePath = path.join(tmpDir, 'incomplete.json');
+      fs.writeFileSync(incompletePath, JSON.stringify({ project_id: 'demo' }));
+      const incRes = loadServiceAccountFromFile(incompletePath);
+      assert.equal(incRes.ok, false);
+      assert.match(incRes.error, /missing required fields/i);
+
+      const validPath = path.join(tmpDir, 'valid.json');
+      fs.writeFileSync(
+        validPath,
+        JSON.stringify({
+          project_id: 'demo-proj',
+          client_email: 'sa@demo-proj.iam.gserviceaccount.com',
+          private_key: '-----BEGIN PRIVATE KEY-----\nTEST\n-----END PRIVATE KEY-----\n',
+        })
+      );
+      const validRes = loadServiceAccountFromFile(validPath);
+      assert.equal(validRes.ok, true);
+      assert.equal(validRes.serviceAccount.project_id, 'demo-proj');
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 });
 
@@ -444,6 +492,90 @@ describe('SMTP error mapping', () => {
   });
 });
 
+describe('Resend email delivery (mocked)', () => {
+  const originalKey = env.resendApiKey;
+  const originalFrom = env.emailFrom;
+
+  after(() => {
+    env.resendApiKey = originalKey;
+    env.emailFrom = originalFrom;
+    _resetResendClientForTests();
+  });
+
+  it('maps Resend errors to safe HTTP statuses', () => {
+    const auth = mapResendError({ statusCode: 401, message: 'Unauthorized' });
+    assert.equal(auth.statusCode, 502);
+    assert.match(auth.message, /RESEND_API_KEY/);
+
+    const bad = mapResendError({ statusCode: 403, message: 'You can only send testing emails to your own email address' });
+    assert.equal(bad.statusCode, 400);
+    assert.match(bad.message, /rejected/i);
+  });
+
+  it('sends test email successfully via Resend client', async () => {
+    env.resendApiKey = 're_test_mock_key';
+    env.emailFrom = 'TaskFlow AI <onboarding@resend.dev>';
+    let captured = null;
+    _setResendClientForTests({
+      emails: {
+        send: async (payload) => {
+          captured = payload;
+          return { data: { id: 're_mock_123' }, error: null };
+        },
+      },
+    });
+
+    const result = await sendTestEmail('user@example.com');
+    assert.equal(result.provider, 'resend');
+    assert.equal(result.messageId, 're_mock_123');
+    assert.equal(captured.to, 'user@example.com');
+    assert.equal(captured.from, 'TaskFlow AI <onboarding@resend.dev>');
+    assert.match(captured.subject, /Configuration Test/);
+  });
+
+  it('surfaces Resend delivery failure', async () => {
+    env.resendApiKey = 're_test_mock_key';
+    env.emailFrom = 'TaskFlow AI <onboarding@resend.dev>';
+    _setResendClientForTests({
+      emails: {
+        send: async () => ({
+          data: null,
+          error: { statusCode: 403, message: 'You can only send testing emails to your own email address' },
+        }),
+      },
+    });
+
+    await assert.rejects(
+      () => sendTestEmail('someoneelse@example.com'),
+      (err) => err.statusCode === 400 && /rejected/i.test(err.message)
+    );
+  });
+
+  it('sends task reminder via Resend with preserved template content', async () => {
+    env.resendApiKey = 're_test_mock_key';
+    env.emailFrom = 'TaskFlow AI <onboarding@resend.dev>';
+    let captured = null;
+    _setResendClientForTests({
+      emails: {
+        send: async (payload) => {
+          captured = payload;
+          return { data: { id: 're_mock_456' }, error: null };
+        },
+      },
+    });
+
+    const result = await sendTaskReminderEmail({
+      recipient: 'user@example.com',
+      task: { title: 'Pay bills', description: '', category: 'Personal', priority: 'High', deadline: '2026-12-20' },
+      type: 'upcoming',
+    });
+    assert.equal(result.provider, 'resend');
+    assert.equal(result.messageId, 're_mock_456');
+    assert.match(captured.subject, /Upcoming Deadline/);
+    assert.match(captured.html, /Pay bills/);
+  });
+});
+
 describe('Express API routes', () => {
   let server;
   let baseUrl;
@@ -472,7 +604,9 @@ describe('Express API routes', () => {
     assert.equal(data.ok, true);
     assert.ok(data.services.firestore);
     assert.ok(data.services.groq);
-    assert.ok(data.services.smtp);
+    assert.ok(data.services.email);
+    assert.equal(typeof data.services.email.configured, 'boolean');
+    assert.ok(data.services.smtp); // backward-compat shape
     assert.ok(data.services.scheduler);
   });
 

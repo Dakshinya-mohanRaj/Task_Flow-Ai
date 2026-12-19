@@ -321,7 +321,7 @@ export async function triggerTestReminder(recipientOverride) {
     const { subject } = await sendTestEmail(recipient);
     const historyRecord = await recordReminderHistory({
       taskId: 'test-reminder',
-      taskTitle: 'SMTP Configuration Test',
+      taskTitle: 'Email Configuration Test',
       recipient,
       emailSubject: subject,
       status: 'Sent',
@@ -332,7 +332,7 @@ export async function triggerTestReminder(recipientOverride) {
     if (isFirestoreConfigured()) {
       await recordReminderHistory({
         taskId: 'test-reminder',
-        taskTitle: 'SMTP Configuration Test',
+        taskTitle: 'Email Configuration Test',
         recipient,
         emailSubject: '[TaskFlow AI] Email Reminder Configuration Test',
         status: 'Failed',
